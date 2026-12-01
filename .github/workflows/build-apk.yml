@@ -55,26 +55,15 @@ jobs:
           npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
 
-          if ! grep -q "kotlin-gradle-plugin" android/build.gradle; then
-            cat << 'EOF' > android/build.gradle.tmp
-          buildscript {
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-              dependencies {
-                  classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0"
-              }
-          }
-          EOF
-            cat android/build.gradle >> android/build.gradle.tmp
-            mv android/build.gradle.tmp android/build.gradle
-          fi
-
-          if ! grep -q "kotlin-android" android/app/build.gradle; then
-            echo 'apply plugin: "kotlin-android"' | cat - android/app/build.gradle > android/app/build.gradle.tmp
-            mv android/app/build.gradle.tmp android/app/build.gradle
-          fi
+          node -e '
+            const fs = require("fs");
+            const rootGradlePath = "android/build.gradle";
+            let rootGradle = fs.readFileSync(rootGradlePath, "utf8");
+            if (!rootGradle.includes("kotlin-gradle-plugin")) {
+              const header = `buildscript {\n    repositories {\n        google()\n        mavenCentral()\n    }\n    dependencies {\n        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20"\n    }\n}\n\n`;
+              fs.writeFileSync(rootGradlePath, header + rootGradle);
+            }
+          '
 
           npx cap sync android
 
