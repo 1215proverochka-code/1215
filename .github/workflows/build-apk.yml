@@ -54,31 +54,28 @@ jobs:
         run: |
           npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           npx cap add android
-          node -e '
-            const fs = require("fs");
-            const kotlinPluginSnippet = `
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0"
-    }
-}
-`;
-            let rootGradle = fs.readFileSync("android/build.gradle", "utf8");
-            if (!rootGradle.includes("kotlin-gradle-plugin")) {
-              rootGradle = kotlinPluginSnippet + "\n" + rootGradle;
-              fs.writeFileSync("android/build.gradle", rootGradle);
-            }
 
-            let appGradle = fs.readFileSync("android/app/build.gradle", "utf8");
-            if (!appGradle.includes("kotlin-android")) {
-              appGradle = "apply plugin: \x27kotlin-android\x27\n" + appGradle;
-              fs.writeFileSync("android/app/build.gradle", appGradle);
-            }
-          '
+          if ! grep -q "kotlin-gradle-plugin" android/build.gradle; then
+            cat << 'EOF' > android/build.gradle.tmp
+          buildscript {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+              dependencies {
+                  classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0"
+              }
+          }
+          EOF
+            cat android/build.gradle >> android/build.gradle.tmp
+            mv android/build.gradle.tmp android/build.gradle
+          fi
+
+          if ! grep -q "kotlin-android" android/app/build.gradle; then
+            echo 'apply plugin: "kotlin-android"' | cat - android/app/build.gradle > android/app/build.gradle.tmp
+            mv android/app/build.gradle.tmp android/app/build.gradle
+          fi
+
           npx cap sync android
 
       - name: Build Debug APK
