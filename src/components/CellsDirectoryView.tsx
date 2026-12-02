@@ -365,6 +365,19 @@ export const CellsDirectoryView: React.FC<CellsDirectoryViewProps> = ({
                 >
                   Сохранить адрес
                 </button>
+                {apiUrl.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomApiBaseUrl('');
+                      setApiUrl('');
+                      setBackupMessage('Адрес сервера сброшен — включено встроенное распознавание на устройстве.');
+                    }}
+                    className="min-h-[42px] shrink-0 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Сбросить
+                  </button>
+                )}
               </div>
             </div>
           </section>

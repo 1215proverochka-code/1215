@@ -91,90 +91,102 @@ public class GeminiVisionPlugin extends Plugin {
             String lastError = "Ошибка ИИ-распознавания фото.";
             for (int i = 0; i < models.size(); i++) {
                 String model = models.get(i);
-                HttpURLConnection conn = null;
-                try {
-                    if (i > 0) {
-                        Thread.sleep(350);
-                    }
-                    URL url = new URL(
-                        "https://generativelanguage.googleapis.com/v1beta/models/"
-                            + model
-                            + ":generateContent"
-                    );
-                    conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(15000);
-                    conn.setReadTimeout(35000);
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                    conn.setRequestProperty("x-goog-api-key", apiKey);
-
-                    JSONObject inlineData = new JSONObject();
-                    inlineData.put("mime_type", mimeType);
-                    inlineData.put("data", imageBase64);
-
-                    JSONObject imagePart = new JSONObject();
-                    imagePart.put("inline_data", inlineData);
-
-                    JSONObject textPart = new JSONObject();
-                    textPart.put("text", prompt);
-
-                    JSONArray parts = new JSONArray();
-                    parts.put(imagePart);
-                    parts.put(textPart);
-
-                    JSONObject content = new JSONObject();
-                    content.put("parts", parts);
-
-                    JSONArray contents = new JSONArray();
-                    contents.put(content);
-
-                    JSONObject thinkingConfig = new JSONObject();
-                    thinkingConfig.put("thinkingLevel", "LOW");
-
-                    JSONObject generationConfig = new JSONObject();
-                    generationConfig.put("responseMimeType", "application/json");
-                    generationConfig.put("thinkingConfig", thinkingConfig);
-
-                    JSONObject payload = new JSONObject();
-                    payload.put("contents", contents);
-                    payload.put("generationConfig", generationConfig);
-
-                    byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-                    try (OutputStream os = conn.getOutputStream()) {
-                        os.write(bodyBytes);
-                    }
-
-                    int status = conn.getResponseCode();
-                    InputStream stream = status >= 200 && status < 300
-                        ? conn.getInputStream()
-                        : conn.getErrorStream();
-                    String responseBody = readStream(stream);
-
-                    if (status >= 200 && status < 300) {
-                        String text = extractTextFromResponse(responseBody);
-                        if (text != null && !text.isEmpty()) {
-                            JSObject ret = new JSObject();
-                            ret.put("text", text);
-                            call.resolve(ret);
-                            return;
+                boolean includeThinking = true;
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    HttpURLConnection conn = null;
+                    try {
+                        if (i > 0 && attempt == 0) {
+                            Thread.sleep(350);
                         }
-                        lastError = "ИИ вернул пустой ответ. Попробуйте более чёткое фото.";
-                    } else if (status == 403 || (status == 400 && responseBody.contains("API_KEY_INVALID"))) {
-                        call.reject("Ошибка доступа к Gemini API (проверьте GEMINI_API_KEY в GitHub Secrets).");
-                        return;
-                    } else if (status == 429) {
-                        lastError = "Превышен лимит запросов к Gemini API. Повторите чуть позже.";
-                    } else if (status == 503 || status == 404 || status == 400) {
-                        lastError = "Сервис Gemini временно недоступен (" + status + ").";
-                    } else {
-                        lastError = "Ошибка Gemini API (" + status + ").";
-                    }
-                } catch (Exception ex) {
-                    lastError = "Ошибка соединения с Gemini API: " + ex.getMessage();
-                } finally {
-                    if (conn != null) {
-                        conn.disconnect();
+                        URL url = new URL(
+                            "https://generativelanguage.googleapis.com/v1beta/models/"
+                                + model
+                                + ":generateContent"
+                        );
+                        conn = (HttpURLConnection) url.openConnection();
+                        conn.setRequestMethod("POST");
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(35000);
+                        conn.setDoOutput(true);
+                        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                        conn.setRequestProperty("x-goog-api-key", apiKey);
+
+                        JSONObject inlineData = new JSONObject();
+                        inlineData.put("mime_type", mimeType);
+                        inlineData.put("data", imageBase64);
+
+                        JSONObject imagePart = new JSONObject();
+                        imagePart.put("inline_data", inlineData);
+
+                        JSONObject textPart = new JSONObject();
+                        textPart.put("text", prompt);
+
+                        JSONArray parts = new JSONArray();
+                        parts.put(imagePart);
+                        parts.put(textPart);
+
+                        JSONObject content = new JSONObject();
+                        content.put("parts", parts);
+
+                        JSONArray contents = new JSONArray();
+                        contents.put(content);
+
+                        JSONObject generationConfig = new JSONObject();
+                        generationConfig.put("responseMimeType", "application/json");
+                        if (includeThinking) {
+                            JSONObject thinkingConfig = new JSONObject();
+                            thinkingConfig.put("thinkingLevel", "LOW");
+                            generationConfig.put("thinkingConfig", thinkingConfig);
+                        }
+
+                        JSONObject payload = new JSONObject();
+                        payload.put("contents", contents);
+                        payload.put("generationConfig", generationConfig);
+
+                        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        try (OutputStream os = conn.getOutputStream()) {
+                            os.write(bodyBytes);
+                        }
+
+                        int status = conn.getResponseCode();
+                        InputStream stream = status >= 200 && status < 300
+                            ? conn.getInputStream()
+                            : conn.getErrorStream();
+                        String responseBody = readStream(stream);
+
+                        if (status >= 200 && status < 300) {
+                            String text = extractTextFromResponse(responseBody);
+                            if (text != null && !text.isEmpty()) {
+                                JSObject ret = new JSObject();
+                                ret.put("text", text);
+                                call.resolve(ret);
+                                return;
+                            }
+                            lastError = "ИИ вернул пустой ответ. Попробуйте более чёткое фото.";
+                            break;
+                        } else if (status == 403 || (status == 400 && responseBody.contains("API_KEY_INVALID"))) {
+                            call.reject("Ошибка доступа к Gemini API (проверьте GEMINI_API_KEY в GitHub Secrets).");
+                            return;
+                        } else if (status == 400 && includeThinking && responseBody.toLowerCase().contains("thinking")) {
+                            includeThinking = false;
+                            continue;
+                        } else if (status == 429) {
+                            lastError = "Превышен лимит запросов к Gemini API. Повторите чуть позже.";
+                            break;
+                        } else if (status == 503 || status == 404 || status == 400) {
+                            lastError = "Сервис Gemini временно недоступен (" + status + ").";
+                            break;
+                        } else {
+                            lastError = "Ошибка Gemini API (" + status + ").";
+                            break;
+                        }
+                    } catch (Exception ex) {
+                        lastError = "Ошибка соединения с Gemini API: " + ex.getMessage();
+                        break;
+                    } finally {
+                        if (conn != null) {
+                            conn.disconnect();
+                        }
                     }
                 }
             }

@@ -173,7 +173,14 @@ export async function analyzeBatteryPhotoLocally(
     ? imageBase64
     : `data:${mimeType};base64,${imageBase64}`;
   const img = await loadImageElement(src);
-  const worker = await createWorker('eng');
+  let worker: Awaited<ReturnType<typeof createWorker>>;
+  try {
+    worker = await createWorker('eng');
+  } catch {
+    throw new Error(
+      'Локальный OCR не смог загрузить словарь без интернета. Подключитесь к сети для первого запуска OCR.'
+    );
+  }
   try {
     let best: { score: number; parsed: PhotoAnalysisResult } = {
       score: -1,
@@ -276,7 +283,14 @@ export async function analyzeBatteryTablePhotoLocally(
     ? imageBase64
     : `data:${mimeType};base64,${imageBase64}`;
   const img = await loadImageElement(src);
-  const worker = await createWorker('eng');
+  let worker: Awaited<ReturnType<typeof createWorker>>;
+  try {
+    worker = await createWorker('eng');
+  } catch {
+    throw new Error(
+      'Локальный OCR не смог загрузить словарь без интернета. Подключитесь к сети для первого запуска OCR.'
+    );
+  }
   try {
     let bestRows: BatchTableRow[] = [];
     let bestText = '';

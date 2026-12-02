@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
   PhotoAnalysisResult,
   TablePhotoAnalysisResult,
@@ -17,6 +18,8 @@ interface NativeGeminiVisionPlugin {
     models?: string[];
   }) => Promise<{ text: string }>;
 }
+
+const GeminiVision = registerPlugin<NativeGeminiVisionPlugin>('GeminiVision');
 
 const NATIVE_SINGLE_PHOTO_PROMPT = [
   'You are reading measurements and text from a photo for an 18650 battery logbook.',
@@ -74,27 +77,11 @@ export function setCustomApiBaseUrl(url: string): void {
 
 function isStandaloneNative(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = window as unknown as {
-    Capacitor?: { isNativePlatform?: () => boolean };
-  };
   return Boolean(
-    w.Capacitor?.isNativePlatform?.() ||
+    Capacitor.isNativePlatform() ||
       window.location.protocol === 'capacitor:' ||
       window.location.protocol === 'file:'
   );
-}
-
-function getNativeGeminiPlugin(): NativeGeminiVisionPlugin | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    Capacitor?: {
-      Plugins?: {
-        GeminiVision?: NativeGeminiVisionPlugin;
-      };
-    };
-  };
-  const plugin = w.Capacitor?.Plugins?.GeminiVision;
-  return plugin && typeof plugin.analyzeImage === 'function' ? plugin : null;
 }
 
 function resolveApiEndpoint(path: string): string | null {
@@ -248,10 +235,42 @@ export async function analyzeBatteryTablePhotoWithLocalOcr(
   return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
 }
 
+async function runNativeGemini(
+  imageBase64: string,
+  mimeType: string,
+  prompt: string
+): Promise<Record<string, unknown> | null> {
+  if (!isStandaloneNative()) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+  try {
+    const result = await GeminiVision.analyzeImage({
+      imageBase64,
+      mimeType,
+      prompt,
+      models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+    });
+    return parseJsonFromAiText(result.text || '{}');
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const lower = msg.toLowerCase();
+    if (
+      msg.includes('NO_API_KEY') ||
+      lower.includes('not implemented') ||
+      lower.includes('unimplemented')
+    ) {
+      return null;
+    }
+    throw new Error(msg || 'Ошибка ИИ-распознавания фото.');
+  }
+}
+
 export async function analyzeBatteryPhoto(
   imageBase64: string,
   mimeType: string
 ): Promise<PhotoAnalysisResult> {
+  const customUrl = getCustomApiBaseUrl();
   const endpoint = resolveApiEndpoint('/api/analyze-photo');
 
   if (endpoint) {
@@ -259,12 +278,24 @@ export async function analyzeBatteryPhoto(
       return analyzeBatteryPhotoLocally(imageBase64, mimeType);
     }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64, mimeType }),
-      signal: AbortSignal.timeout(45000),
-    });
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64, mimeType }),
+        signal: AbortSignal.timeout(45000),
+      });
+    } catch {
+      if (customUrl) {
+        throw new Error(
+          'Нет связи с сервером распознавания. Проверьте интернет или сбросьте адрес сервера в разделе «База АКБ».'
+        );
+      }
+      throw new Error(
+        'Не удалось подключиться к серверу распознавания. Проверьте интернет или попробуйте локальный OCR ниже.'
+      );
+    }
 
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
@@ -285,27 +316,13 @@ export async function analyzeBatteryPhoto(
     throw new Error('Сервер распознавания вернул некорректный ответ.');
   }
 
-  const nativePlugin = getNativeGeminiPlugin();
-  if (nativePlugin) {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return analyzeBatteryPhotoLocally(imageBase64, mimeType);
-    }
-    try {
-      const result = await nativePlugin.analyzeImage({
-        imageBase64,
-        mimeType,
-        prompt: NATIVE_SINGLE_PHOTO_PROMPT,
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
-      });
-      const parsed = parseJsonFromAiText(result.text || '{}');
-      return normalizeSinglePhotoResponse(parsed);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('NO_API_KEY')) {
-        return analyzeBatteryPhotoLocally(imageBase64, mimeType);
-      }
-      throw new Error(msg || 'Ошибка ИИ-распознавания фото.');
-    }
+  const nativeParsed = await runNativeGemini(
+    imageBase64,
+    mimeType,
+    NATIVE_SINGLE_PHOTO_PROMPT
+  );
+  if (nativeParsed) {
+    return normalizeSinglePhotoResponse(nativeParsed);
   }
 
   return analyzeBatteryPhotoLocally(imageBase64, mimeType);
@@ -315,6 +332,7 @@ export async function analyzeBatteryTablePhoto(
   imageBase64: string,
   mimeType: string
 ): Promise<TablePhotoAnalysisResult> {
+  const customUrl = getCustomApiBaseUrl();
   const endpoint = resolveApiEndpoint('/api/analyze-table-photo');
 
   if (endpoint) {
@@ -322,12 +340,24 @@ export async function analyzeBatteryTablePhoto(
       return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
     }
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64, mimeType }),
-      signal: AbortSignal.timeout(65000),
-    });
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64, mimeType }),
+        signal: AbortSignal.timeout(65000),
+      });
+    } catch {
+      if (customUrl) {
+        throw new Error(
+          'Нет связи с сервером распознавания. Проверьте интернет или сбросьте адрес сервера в разделе «База АКБ».'
+        );
+      }
+      throw new Error(
+        'Не удалось подключиться к серверу распознавания таблицы. Проверьте интернет или попробуйте локальный OCR ниже.'
+      );
+    }
 
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
@@ -348,27 +378,13 @@ export async function analyzeBatteryTablePhoto(
     throw new Error('Сервер распознавания вернул некорректный ответ.');
   }
 
-  const nativePlugin = getNativeGeminiPlugin();
-  if (nativePlugin) {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
-    }
-    try {
-      const result = await nativePlugin.analyzeImage({
-        imageBase64,
-        mimeType,
-        prompt: NATIVE_TABLE_PHOTO_PROMPT,
-        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
-      });
-      const parsed = parseJsonFromAiText(result.text || '{}');
-      return normalizeTablePhotoResponse(parsed);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('NO_API_KEY')) {
-        return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
-      }
-      throw new Error(msg || 'Ошибка ИИ-распознавания таблицы с фото.');
-    }
+  const nativeParsed = await runNativeGemini(
+    imageBase64,
+    mimeType,
+    NATIVE_TABLE_PHOTO_PROMPT
+  );
+  if (nativeParsed) {
+    return normalizeTablePhotoResponse(nativeParsed);
   }
 
   return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
