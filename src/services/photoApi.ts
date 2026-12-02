@@ -9,6 +9,49 @@ import {
 
 const API_BASE_KEY = 'battery_18650_api_url';
 
+interface NativeGeminiVisionPlugin {
+  analyzeImage: (options: {
+    imageBase64: string;
+    mimeType: string;
+    prompt: string;
+    models?: string[];
+  }) => Promise<{ text: string }>;
+}
+
+const NATIVE_SINGLE_PHOTO_PROMPT = [
+  'You are reading measurements and text from a photo for an 18650 battery logbook.',
+  'The photo can be EITHER:',
+  '1) An 18650 battery tester LCD/OLED screen (showing V, A, W, mAh, mR/mΩ, mWh, STA/MODE) with a numbered cell, OR',
+  '2) Any handwritten or printed text, paper note, sticker, sleeve marking, label, or screenshot (in Russian or English) containing battery data.',
+  'IMPORTANT: The photo may be rotated 90, 180, or 270 degrees. Mentally orient text upright before reading.',
+  'Extract all visible values into strictly valid JSON with keys:',
+  '{"cellNumber": string|null, "mr": number|null, "voltage": number|null, "v1": number|null, "v2": number|null, "w": number|null, "a": number|null, "mah": number|null, "mwh": number|null, "testerMode": string|null, "recognizedText": string|null, "notes": string|null}',
+  'Rules:',
+  '- cellNumber: Battery number/label (digits like "2", "14", label like "А2", or Russian number words like "два" -> "2"). Ignore factory warnings ("AWARNING").',
+  '- mr: Internal resistance in mOhm (mR / mΩ / мОм / сопр).',
+  '- voltage: Single/main voltage in Volts (V / В) if only one voltage is shown (ignore STOP cutoff threshold).',
+  '- v1: Start voltage if explicitly labeled V1 / нач or first of a pair V1->V2.',
+  '- v2: End voltage if explicitly labeled V2 / кон or second of a pair V1->V2.',
+  '- w: Power in Watts (W / Вт).',
+  '- a: Current in Amperes (A / А).',
+  '- mah: Capacity in mAh (мАч / емкость).',
+  '- mwh: Energy in mWh (мВт·ч).',
+  '- testerMode: Mode/status if visible (CHG, DSC, DONE).',
+  '- recognizedText: Concise faithful transcription (max 280 chars) of the key readable text/numbers on the photo.',
+  '- notes: Brief Russian summary of what was extracted or any extra note text.',
+].join('\n');
+
+const NATIVE_TABLE_PHOTO_PROMPT = [
+  'You are extracting a multi-row table of 18650 lithium-ion battery measurements from a photo of a handwritten paper notebook or printed log sheet.',
+  'IMPORTANT: The photo may be rotated 90, 180, or 270 degrees. Mentally orient the page upright so column headers are at the top before reading any row.',
+  'Rules:',
+  '- Scan every numbered row from top to bottom. Include partially filled rows even if only one measurement cell is filled.',
+  '- Skip rows where all measurement columns (MR, V1, V2, W, A, mAh, mWh) are blank.',
+  '- Replace decimal commas with dots.',
+  '- If MR cell has a slash like "46/60", put 46 in mr and "второй MR: 60" in notes.',
+  'Return strictly valid JSON: {"detectedColumns": string[], "summary": string|null, "rows": [{"cellNumber": string|null, "mr": number|null, "v1": number|null, "v2": number|null, "w": number|null, "a": number|null, "mah": number|null, "mwh": number|null, "notes": string|null}]} (max 40 rows).',
+].join('\n');
+
 export function getCustomApiBaseUrl(): string {
   try {
     const val = localStorage.getItem(API_BASE_KEY)?.trim() ?? '';
@@ -41,6 +84,19 @@ function isStandaloneNative(): boolean {
   );
 }
 
+function getNativeGeminiPlugin(): NativeGeminiVisionPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    Capacitor?: {
+      Plugins?: {
+        GeminiVision?: NativeGeminiVisionPlugin;
+      };
+    };
+  };
+  const plugin = w.Capacitor?.Plugins?.GeminiVision;
+  return plugin && typeof plugin.analyzeImage === 'function' ? plugin : null;
+}
+
 function resolveApiEndpoint(path: string): string | null {
   const custom = getCustomApiBaseUrl();
   if (custom) return `${custom}${path}`;
@@ -48,8 +104,93 @@ function resolveApiEndpoint(path: string): string | null {
   return path;
 }
 
+function parseJsonFromAiText(rawText: string): Record<string, unknown> {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned || '{}') as Record<string, unknown>;
+}
+
+function toNumOrNull(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const cleaned = val.trim().replace(',', '.');
+    if (!cleaned) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeSinglePhotoResponse(data: Record<string, unknown>): PhotoAnalysisResult {
+  return {
+    cellNumber:
+      typeof data.cellNumber === 'string'
+        ? data.cellNumber.trim() || null
+        : data.cellNumber != null
+          ? String(data.cellNumber)
+          : null,
+    mr: toNumOrNull(data.mr),
+    voltage: toNumOrNull(data.voltage),
+    v1: toNumOrNull(data.v1),
+    v2: toNumOrNull(data.v2),
+    w: toNumOrNull(data.w),
+    a: toNumOrNull(data.a),
+    mah: toNumOrNull(data.mah),
+    mwh: toNumOrNull(data.mwh),
+    testerMode: typeof data.testerMode === 'string' ? data.testerMode.trim() || null : null,
+    recognizedText:
+      typeof data.recognizedText === 'string' ? data.recognizedText.trim() || null : null,
+    notes: typeof data.notes === 'string' ? data.notes.trim() || null : null,
+    engine: 'ai',
+  };
+}
+
+function normalizeTablePhotoResponse(data: Record<string, unknown>): TablePhotoAnalysisResult {
+  const rawRows = Array.isArray(data.rows) ? data.rows : [];
+  return {
+    rows: rawRows
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      .map((r) => ({
+        cellNumber:
+          typeof r.cellNumber === 'string'
+            ? r.cellNumber.trim() || null
+            : r.cellNumber != null
+              ? String(r.cellNumber)
+              : null,
+        mr: toNumOrNull(r.mr),
+        v1: toNumOrNull(r.v1),
+        v2: toNumOrNull(r.v2),
+        w: toNumOrNull(r.w),
+        a: toNumOrNull(r.a),
+        mah: toNumOrNull(r.mah),
+        mwh: toNumOrNull(r.mwh),
+        notes: typeof r.notes === 'string' && r.notes.trim() ? r.notes.trim() : null,
+      }))
+      .filter(
+        (row) =>
+          row.mr !== null ||
+          row.v1 !== null ||
+          row.v2 !== null ||
+          row.w !== null ||
+          row.a !== null ||
+          row.mah !== null ||
+          row.mwh !== null
+      ),
+    detectedColumns: Array.isArray(data.detectedColumns)
+      ? data.detectedColumns.filter((c): c is string => typeof c === 'string')
+      : [],
+    summary: typeof data.summary === 'string' ? data.summary.trim() || null : null,
+    recognizedText:
+      typeof data.recognizedText === 'string' ? data.recognizedText.trim() || null : null,
+    engine: 'ai',
+  };
+}
+
 export async function fileToResizedBase64(
-  file: File,
+  file: Blob,
   maxDimension = 1280
 ): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
   const objectUrl = URL.createObjectURL(file);
@@ -93,6 +234,20 @@ export async function fileToResizedBase64(
   }
 }
 
+export async function analyzeBatteryPhotoWithLocalOcr(
+  imageBase64: string,
+  mimeType: string
+): Promise<PhotoAnalysisResult> {
+  return analyzeBatteryPhotoLocally(imageBase64, mimeType);
+}
+
+export async function analyzeBatteryTablePhotoWithLocalOcr(
+  imageBase64: string,
+  mimeType: string
+): Promise<TablePhotoAnalysisResult> {
+  return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
+}
+
 export async function analyzeBatteryPhoto(
   imageBase64: string,
   mimeType: string
@@ -100,44 +255,56 @@ export async function analyzeBatteryPhoto(
   const endpoint = resolveApiEndpoint('/api/analyze-photo');
 
   if (endpoint) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, mimeType }),
-        signal: AbortSignal.timeout(45000),
-      });
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return analyzeBatteryPhotoLocally(imageBase64, mimeType);
+    }
 
-      const contentType = res.headers.get('content-type') ?? '';
-      if (contentType.includes('application/json')) {
-        const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-          return {
-            cellNumber: data.cellNumber ?? null,
-            mr: data.mr ?? null,
-            voltage: data.voltage ?? null,
-            w: data.w ?? null,
-            a: data.a ?? null,
-            mah: data.mah ?? null,
-            mwh: data.mwh ?? null,
-            testerMode: data.testerMode ?? null,
-            notes: data.notes ?? null,
-          };
-        }
-        if (res.status !== 404 && res.status !== 503) {
-          throw new Error(data.error || 'Не удалось распознать показания на фото.');
-        }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, mimeType }),
+      signal: AbortSignal.timeout(45000),
+    });
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok) {
+        return normalizeSinglePhotoResponse(data);
       }
+      throw new Error(
+        typeof data.error === 'string' && data.error
+          ? data.error
+          : 'Не удалось распознать текст и показания на фото.'
+      );
+    }
+
+    if (res.status === 404) {
+      return analyzeBatteryPhotoLocally(imageBase64, mimeType);
+    }
+    throw new Error('Сервер распознавания вернул некорректный ответ.');
+  }
+
+  const nativePlugin = getNativeGeminiPlugin();
+  if (nativePlugin) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return analyzeBatteryPhotoLocally(imageBase64, mimeType);
+    }
+    try {
+      const result = await nativePlugin.analyzeImage({
+        imageBase64,
+        mimeType,
+        prompt: NATIVE_SINGLE_PHOTO_PROMPT,
+        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      });
+      const parsed = parseJsonFromAiText(result.text || '{}');
+      return normalizeSinglePhotoResponse(parsed);
     } catch (err) {
-      if (
-        err instanceof Error &&
-        err.name !== 'TypeError' &&
-        err.name !== 'TimeoutError' &&
-        err.name !== 'AbortError' &&
-        !err.message.includes('Failed to fetch')
-      ) {
-        throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('NO_API_KEY')) {
+        return analyzeBatteryPhotoLocally(imageBase64, mimeType);
       }
+      throw new Error(msg || 'Ошибка ИИ-распознавания фото.');
     }
   }
 
@@ -151,52 +318,56 @@ export async function analyzeBatteryTablePhoto(
   const endpoint = resolveApiEndpoint('/api/analyze-table-photo');
 
   if (endpoint) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, mimeType }),
-        signal: AbortSignal.timeout(65000),
-      });
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
+    }
 
-      const contentType = res.headers.get('content-type') ?? '';
-      if (contentType.includes('application/json')) {
-        const data = await res.json().catch(() => ({}));
-        if (res.ok) {
-          return {
-            rows: Array.isArray(data.rows)
-              ? data.rows.map((r: Record<string, unknown>) => ({
-                  cellNumber: (r?.cellNumber as string | null) ?? null,
-                  mr: (r?.mr as number | null) ?? null,
-                  v1: (r?.v1 as number | null) ?? null,
-                  v2: (r?.v2 as number | null) ?? null,
-                  w: (r?.w as number | null) ?? null,
-                  a: (r?.a as number | null) ?? null,
-                  mah: (r?.mah as number | null) ?? null,
-                  mwh: (r?.mwh as number | null) ?? null,
-                  notes: (r?.notes as string | null) ?? null,
-                }))
-              : [],
-            detectedColumns: Array.isArray(data.detectedColumns)
-              ? data.detectedColumns
-              : [],
-            summary: data.summary ?? null,
-          };
-        }
-        if (res.status !== 404 && res.status !== 503) {
-          throw new Error(data.error || 'Не удалось распознать таблицу на фото.');
-        }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, mimeType }),
+      signal: AbortSignal.timeout(65000),
+    });
+
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok) {
+        return normalizeTablePhotoResponse(data);
       }
+      throw new Error(
+        typeof data.error === 'string' && data.error
+          ? data.error
+          : 'Не удалось распознать таблицу на фото.'
+      );
+    }
+
+    if (res.status === 404) {
+      return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
+    }
+    throw new Error('Сервер распознавания вернул некорректный ответ.');
+  }
+
+  const nativePlugin = getNativeGeminiPlugin();
+  if (nativePlugin) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
+    }
+    try {
+      const result = await nativePlugin.analyzeImage({
+        imageBase64,
+        mimeType,
+        prompt: NATIVE_TABLE_PHOTO_PROMPT,
+        models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      });
+      const parsed = parseJsonFromAiText(result.text || '{}');
+      return normalizeTablePhotoResponse(parsed);
     } catch (err) {
-      if (
-        err instanceof Error &&
-        err.name !== 'TypeError' &&
-        err.name !== 'TimeoutError' &&
-        err.name !== 'AbortError' &&
-        !err.message.includes('Failed to fetch')
-      ) {
-        throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('NO_API_KEY')) {
+        return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
       }
+      throw new Error(msg || 'Ошибка ИИ-распознавания таблицы с фото.');
     }
   }
 

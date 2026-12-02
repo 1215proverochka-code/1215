@@ -143,6 +143,7 @@ function parseSingleTesterText(text: string): { score: number; parsed: PhotoAnal
   if (cellMatch) cellNumber = cellMatch[1];
 
   const score = [voltage, a, w, mah, mwh, mr].filter((v) => v !== null).length;
+  const trimmedText = text.replace(/\s+/g, ' ').trim().slice(0, 260) || null;
   return {
     score,
     parsed: {
@@ -154,10 +155,12 @@ function parseSingleTesterText(text: string): { score: number; parsed: PhotoAnal
       mah,
       mwh,
       testerMode,
+      recognizedText: trimmedText,
       notes:
         score > 0
           ? `Локальное OCR-распознавание на устройстве (${score} парам.) — сверьте номер АКБ`
           : null,
+      engine: 'local_ocr',
     },
   };
 }
@@ -183,7 +186,9 @@ export async function analyzeBatteryPhotoLocally(
         mah: null,
         mwh: null,
         testerMode: null,
+        recognizedText: null,
         notes: null,
+        engine: 'local_ocr',
       },
     };
     for (const rot of [0, 90, 270] as const) {
@@ -274,11 +279,15 @@ export async function analyzeBatteryTablePhotoLocally(
   const worker = await createWorker('eng');
   try {
     let bestRows: BatchTableRow[] = [];
+    let bestText = '';
     for (const rot of [0, 90, 270] as const) {
       const canvas = renderPreprocessedCanvas(img, rot);
       const { data } = await worker.recognize(canvas);
       const candidate = parseTableRowsText(data.text || '');
-      if (candidate.length > bestRows.length) bestRows = candidate;
+      if (candidate.length > bestRows.length) {
+        bestRows = candidate;
+        bestText = data.text || '';
+      }
       if (bestRows.length >= 2) break;
     }
     return {
@@ -288,6 +297,8 @@ export async function analyzeBatteryTablePhotoLocally(
         bestRows.length > 0
           ? `Локальное OCR на устройстве: найдено строк ${bestRows.length}`
           : null,
+      recognizedText: bestText.replace(/\s+/g, ' ').trim().slice(0, 260) || null,
+      engine: 'local_ocr',
     };
   } finally {
     await worker.terminate();

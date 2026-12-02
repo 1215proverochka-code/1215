@@ -19,6 +19,7 @@ import { formatRuDate, getTodayIsoDate } from '../services/localStorageDb';
 import { STAGE_LABELS } from '../services/exportService';
 import {
   analyzeBatteryPhoto,
+  analyzeBatteryPhotoWithLocalOcr,
   fileToResizedBase64,
 } from '../services/photoApi';
 import { BatchTableImportSection } from './BatchTableImportSection';
@@ -134,8 +135,12 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLElement>(null);
+  const prevEditingIdRef = useRef<string | undefined>(editingRecord?.id);
 
   useEffect(() => {
+    const prevEditingId = prevEditingIdRef.current;
+    prevEditingIdRef.current = editingRecord?.id;
+
     if (editingRecord) {
       setEntryMode('single');
       setForm({
@@ -155,6 +160,16 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
       });
       setTargetEditId(editingRecord.id);
       setHighlightedFields(new Set());
+      setErrorMessage(null);
+      setSuccessMessage(null);
+    } else if (prevEditingId) {
+      setForm(createEmptyForm(preselectedCellNumber ?? ''));
+      setPreviewUrl(null);
+      setPhotoPayload(null);
+      setLastAnalysis(null);
+      setHighlightedFields(new Set());
+      setTargetEditId(undefined);
+      setUsedPhoto(false);
       setErrorMessage(null);
       setSuccessMessage(null);
     } else if (preselectedCellNumber) {
@@ -192,9 +207,16 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
   ) => {
     const prevHighlights = highlightedFields;
     const newHighlights = new Set<string>();
+    const hasExplicitPair =
+      res.v1 !== null && res.v1 !== undefined && res.v2 !== null && res.v2 !== undefined;
+    const effectiveStage: MeasurementStage = hasExplicitPair ? 'snapshot' : currentStage;
 
     setForm((prev) => {
       const next = { ...prev };
+      if (hasExplicitPair && next.stage !== 'snapshot') {
+        next.stage = 'snapshot';
+      }
+
       if (res.cellNumber) {
         next.cellNumber = res.cellNumber;
         newHighlights.add('cellNumber');
@@ -204,39 +226,53 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         newHighlights.add('mr');
       }
 
-      if (res.voltage !== null) {
-        const val = String(res.voltage);
-        if (currentStage === 'start') {
-          next.v1 = val;
+      if (hasExplicitPair) {
+        next.v1 = String(res.v1);
+        next.v2 = String(res.v2);
+        newHighlights.add('v1');
+        newHighlights.add('v2');
+      } else {
+        const resolvedV1 = res.v1 ?? null;
+        const resolvedV2 = res.v2 ?? null;
+        const singleVolt = res.voltage ?? resolvedV1 ?? resolvedV2;
+
+        if (singleVolt !== null) {
+          const val = String(singleVolt);
+          if (effectiveStage === 'start') {
+            next.v1 = val;
+            next.v2 = '';
+            newHighlights.add('v1');
+          } else if (effectiveStage === 'end') {
+            next.v2 = val;
+            next.v1 = '';
+            newHighlights.add('v2');
+          } else if (resolvedV2 !== null && resolvedV1 === null) {
+            next.v2 = val;
+            newHighlights.add('v2');
+          } else if (!next.v1 || prevHighlights.has('v1')) {
+            next.v1 = val;
+            newHighlights.add('v1');
+          } else if (!next.v2 || prevHighlights.has('v2')) {
+            next.v2 = val;
+            newHighlights.add('v2');
+          } else {
+            next.v1 = val;
+            newHighlights.add('v1');
+          }
+        } else if (effectiveStage === 'start') {
           next.v2 = '';
-          newHighlights.add('v1');
-        } else if (currentStage === 'end') {
-          next.v2 = val;
+        } else if (effectiveStage === 'end') {
           next.v1 = '';
-          newHighlights.add('v2');
-        } else if (!next.v1 || prevHighlights.has('v1')) {
-          next.v1 = val;
-          newHighlights.add('v1');
-        } else if (!next.v2 || prevHighlights.has('v2')) {
-          next.v2 = val;
-          newHighlights.add('v2');
-        } else {
-          next.v1 = val;
-          newHighlights.add('v1');
         }
-      } else if (currentStage === 'start') {
-        next.v2 = '';
-      } else if (currentStage === 'end') {
-        next.v1 = '';
       }
 
       if (res.w !== null) {
         const val = String(res.w);
-        if (currentStage === 'start') {
+        if (effectiveStage === 'start') {
           next.w1 = val;
           next.w2 = '';
           newHighlights.add('w1');
-        } else if (currentStage === 'end') {
+        } else if (effectiveStage === 'end') {
           next.w2 = val;
           next.w1 = '';
           newHighlights.add('w2');
@@ -250,19 +286,19 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
           next.w1 = val;
           newHighlights.add('w1');
         }
-      } else if (currentStage === 'start') {
+      } else if (effectiveStage === 'start') {
         next.w2 = '';
-      } else if (currentStage === 'end') {
+      } else if (effectiveStage === 'end') {
         next.w1 = '';
       }
 
       if (res.a !== null) {
         const val = String(res.a);
-        if (currentStage === 'start') {
+        if (effectiveStage === 'start') {
           next.a1 = val;
           next.a2 = '';
           newHighlights.add('a1');
-        } else if (currentStage === 'end') {
+        } else if (effectiveStage === 'end') {
           next.a2 = val;
           next.a1 = '';
           newHighlights.add('a2');
@@ -276,9 +312,9 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
           next.a1 = val;
           newHighlights.add('a1');
         }
-      } else if (currentStage === 'start') {
+      } else if (effectiveStage === 'start') {
         next.a2 = '';
-      } else if (currentStage === 'end') {
+      } else if (effectiveStage === 'end') {
         next.a1 = '';
       }
 
@@ -290,8 +326,24 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         next.mwh = String(res.mwh);
         newHighlights.add('mwh');
       }
-      if (res.testerMode && !next.notes) {
-        next.notes = `Режим: ${res.testerMode}`;
+
+      const hasNumericValues =
+        res.mr !== null ||
+        res.voltage !== null ||
+        res.v1 != null ||
+        res.v2 != null ||
+        res.w !== null ||
+        res.a !== null ||
+        res.mah !== null ||
+        res.mwh !== null;
+
+      if (!next.notes) {
+        if (res.testerMode) {
+          next.notes = `Режим: ${res.testerMode}`;
+        } else if (!hasNumericValues && res.recognizedText) {
+          next.notes = res.recognizedText;
+          newHighlights.add('notes');
+        }
       }
       return next;
     });
@@ -300,12 +352,15 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
   };
 
   const handleStageSwitch = (nextStage: MeasurementStage) => {
+    const startVoltFromAnalysis = lastAnalysis?.voltage ?? lastAnalysis?.v1 ?? null;
+    const endVoltFromAnalysis = lastAnalysis?.voltage ?? lastAnalysis?.v2 ?? null;
+
     setForm((prev) => {
       const next = { ...prev, stage: nextStage };
       if (nextStage === 'start') {
         next.v1 =
-          lastAnalysis?.voltage !== null && lastAnalysis?.voltage !== undefined
-            ? String(lastAnalysis.voltage)
+          startVoltFromAnalysis !== null
+            ? String(startVoltFromAnalysis)
             : prev.v1 || prev.v2;
         next.w1 =
           lastAnalysis?.w !== null && lastAnalysis?.w !== undefined
@@ -320,8 +375,8 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         next.a2 = '';
       } else if (nextStage === 'end') {
         next.v2 =
-          lastAnalysis?.voltage !== null && lastAnalysis?.voltage !== undefined
-            ? String(lastAnalysis.voltage)
+          endVoltFromAnalysis !== null
+            ? String(endVoltFromAnalysis)
             : prev.v2 || prev.v1;
         next.w2 =
           lastAnalysis?.w !== null && lastAnalysis?.w !== undefined
@@ -335,28 +390,18 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         next.w1 = '';
         next.a1 = '';
       } else {
-        if (
-          lastAnalysis?.voltage !== null &&
-          lastAnalysis?.voltage !== undefined &&
-          !next.v1 &&
-          !next.v2
-        ) {
+        if (lastAnalysis?.v1 != null && !next.v1) {
+          next.v1 = String(lastAnalysis.v1);
+        } else if (lastAnalysis?.voltage != null && !next.v1 && !next.v2) {
           next.v1 = String(lastAnalysis.voltage);
         }
-        if (
-          lastAnalysis?.w !== null &&
-          lastAnalysis?.w !== undefined &&
-          !next.w1 &&
-          !next.w2
-        ) {
+        if (lastAnalysis?.v2 != null && !next.v2) {
+          next.v2 = String(lastAnalysis.v2);
+        }
+        if (lastAnalysis?.w != null && !next.w1 && !next.w2) {
           next.w1 = String(lastAnalysis.w);
         }
-        if (
-          lastAnalysis?.a !== null &&
-          lastAnalysis?.a !== undefined &&
-          !next.a1 &&
-          !next.a2
-        ) {
+        if (lastAnalysis?.a != null && !next.a1 && !next.a2) {
           next.a1 = String(lastAnalysis.a);
         }
       }
@@ -373,7 +418,16 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         next.delete('a1');
         next.delete('a2');
         const suffix = nextStage === 'end' ? '2' : '1';
-        if (lastAnalysis.voltage !== null) next.add(`v${suffix}`);
+        if (nextStage === 'snapshot' && lastAnalysis.v1 != null && lastAnalysis.v2 != null) {
+          next.add('v1');
+          next.add('v2');
+        } else if (
+          (nextStage === 'start' && startVoltFromAnalysis !== null) ||
+          (nextStage === 'end' && endVoltFromAnalysis !== null) ||
+          (nextStage === 'snapshot' && (lastAnalysis.voltage !== null || lastAnalysis.v1 != null))
+        ) {
+          next.add(`v${suffix}`);
+        }
         if (lastAnalysis.w !== null) next.add(`w${suffix}`);
         if (lastAnalysis.a !== null) next.add(`a${suffix}`);
         return next;
@@ -381,12 +435,18 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
     }
   };
 
-  const runPhotoRecognition = async (base64: string, mimeType: string) => {
+  const runPhotoRecognition = async (
+    base64: string,
+    mimeType: string,
+    forceLocalOcr = false
+  ) => {
     setIsAnalyzing(true);
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      const result = await analyzeBatteryPhoto(base64, mimeType);
+      const result = forceLocalOcr
+        ? await analyzeBatteryPhotoWithLocalOcr(base64, mimeType)
+        : await analyzeBatteryPhoto(base64, mimeType);
       setLastAnalysis(result);
       setUsedPhoto(true);
       applyPhotoAnalysis(result, form.stage);
@@ -395,21 +455,30 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
         result.cellNumber,
         result.mr,
         result.voltage,
+        result.v1 ?? null,
+        result.v2 ?? null,
         result.w,
         result.a,
         result.mah,
         result.mwh,
       ].filter((v) => v !== null && v !== '').length;
 
-      if (filledCount === 0) {
+      const hasText = Boolean(result.recognizedText || result.notes);
+      const engineLabel = result.engine === 'ai' ? 'ИИ Gemini' : 'Локальный OCR';
+
+      if (filledCount === 0 && !hasText) {
         setErrorMessage(
-          'На фото не удалось разобрать цифры. Сделайте снимок ближе и чётче или введите данные вручную.'
+          'На фото не удалось разобрать текст или цифры. Сделайте снимок ближе и чётче или введите данные вручную.'
+        );
+      } else if (filledCount === 0 && hasText) {
+        setSuccessMessage(
+          `${engineLabel} распознал текст на фото. Сверьте примечание и при необходимости дозаполните поля ниже.`
         );
       } else {
         setSuccessMessage(
           result.notes
-            ? `Поля заполнены (${filledCount}): ${result.notes}. Сверьте данные ниже, при необходимости поправьте и нажмите «Сохранить».`
-            : `Поля заполнены (${filledCount}). Сверьте данные ниже, при необходимости поправьте и нажмите «Сохранить».`
+            ? `${engineLabel}: заполнено полей (${filledCount}) — ${result.notes}. Сверьте данные ниже и нажмите «Сохранить».`
+            : `${engineLabel}: заполнено полей (${filledCount}). Сверьте данные ниже и нажмите «Сохранить».`
         );
         setTimeout(() => {
           formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -451,7 +520,7 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
     try {
       const res = await fetch('/assets/aistudio/IMG_20261201_041420143_HDR_53562929.jpg');
       if (!res.ok) throw new Error('Образец фото не найден.');
-      const prepared = await fileToResizedBase64((await res.blob()) as File);
+      const prepared = await fileToResizedBase64(await res.blob());
       setPreviewUrl(prepared.previewUrl);
       setPhotoPayload({ base64: prepared.base64, mimeType: prepared.mimeType });
       await runPhotoRecognition(prepared.base64, prepared.mimeType);
@@ -587,14 +656,14 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 sm:text-lg">
-                    Распознавание по фото тестера
+                    ИИ-распознавание текста и данных с фото
                   </h2>
                   <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                    Сфотографируйте экран тестера и номер на АКБ (цифрой или прописью) — значения заполнят поля таблицы ниже для сверки и сохранения.
+                    Сфотографируйте экран тестера, бумажную заметку, наклейку или этикетку с текстом — ИИ прочитает текст (цифрами и прописью) и заполнит поля таблицы для сверки.
                   </p>
                 </div>
                 <span className="lab-icon-badge" aria-hidden="true">
-                  <Camera className="h-4 w-4" />
+                  <Sparkles className="h-4 w-4" />
                 </span>
               </div>
 
@@ -643,13 +712,30 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
                 className="mt-2.5 flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600 transition-colors hover:border-sky-400 hover:bg-sky-50/50 hover:text-sky-700 disabled:opacity-50"
               >
                 <Sparkles className="h-4 w-4 shrink-0" />
-                <span>Проверить на образце фото тестера (АКБ №2)</span>
+                <span>Проверить ИИ на образце фото тестера (АКБ №2)</span>
               </button>
 
               {errorMessage && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
-                  <span>{errorMessage}</span>
+                <div className="mt-3 space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+                    <span>{errorMessage}</span>
+                  </div>
+                  {photoPayload && !isAnalyzing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        runPhotoRecognition(
+                          photoPayload.base64,
+                          photoPayload.mimeType,
+                          true
+                        )
+                      }
+                      className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                    >
+                      Попробовать локальный OCR без ИИ
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -657,6 +743,36 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
                 <div className="mt-3 flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
                   <span>{successMessage}</span>
+                </div>
+              )}
+
+              {lastAnalysis?.recognizedText && (
+                <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-700">
+                      Распознанный текст с фото
+                    </span>
+                    <span className="rounded-md border border-slate-300 bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                      {lastAnalysis.engine === 'ai' ? 'ИИ Gemini' : 'Локальный OCR'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-mono text-[11px] leading-relaxed text-slate-700 break-words">
+                    {lastAnalysis.recognizedText}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((prev) => ({
+                        ...prev,
+                        notes: prev.notes
+                          ? `${prev.notes}; ${lastAnalysis.recognizedText}`
+                          : lastAnalysis.recognizedText ?? '',
+                      }))
+                    }
+                    className="mt-2 inline-flex min-h-[30px] items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Вставить текст в примечание
+                  </button>
                 </div>
               )}
 
@@ -672,7 +788,7 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/75 text-white backdrop-blur-xs">
                         <Loader2 className="h-6 w-6 animate-spin text-sky-400" />
                         <span className="text-xs font-medium">
-                          Распознаём показания и номер АКБ...
+                          ИИ читает текст и показания на фото...
                         </span>
                       </div>
                     )}
@@ -682,7 +798,9 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
                       <span className="truncate">
                         {lastAnalysis?.testerMode
                           ? `Тестер: ${lastAnalysis.testerMode}`
-                          : 'Фото загружено'}
+                          : lastAnalysis?.engine === 'ai'
+                            ? 'Обработано ИИ'
+                            : 'Фото загружено'}
                       </span>
                       <button
                         type="button"

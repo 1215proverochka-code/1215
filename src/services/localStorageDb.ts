@@ -27,7 +27,16 @@ function openDatabase(): Promise<IDBDatabase> {
 
 export function normalizeBatteryRecord(raw: unknown): BatteryRecord {
   const item = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const num = (v: unknown): number | null => {
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+    if (typeof v === 'string') {
+      const cleaned = v.trim().replace(',', '.');
+      if (!cleaned) return null;
+      const parsed = Number(cleaned);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+  };
 
   const v1 = num(item.v1);
   const v2 = num(item.v2);
@@ -111,6 +120,8 @@ export async function getAllRecords(): Promise<BatteryRecord[]> {
         }
       };
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
     });
   } catch {
     return readLocalStorageFallback();
@@ -129,8 +140,14 @@ export async function saveRecord(record: BatteryRecord): Promise<BatteryRecord[]
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     });
   } catch {
     // localStorage fallback already updated
@@ -155,8 +172,14 @@ export async function saveRecordsBatch(records: BatteryRecord[]): Promise<Batter
       for (const record of records) {
         store.put(record);
       }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     });
   } catch {
     // localStorage fallback already updated
@@ -174,8 +197,14 @@ export async function deleteRecord(id: string): Promise<BatteryRecord[]> {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     });
   } catch {
     // ignore
@@ -194,8 +223,14 @@ export async function replaceAllRecords(records: BatteryRecord[]): Promise<Batte
       for (const r of records) {
         store.put(r);
       }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
     });
   } catch {
     // ignore

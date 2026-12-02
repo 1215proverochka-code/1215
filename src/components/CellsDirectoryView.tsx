@@ -244,7 +244,7 @@ export const CellsDirectoryView: React.FC<CellsDirectoryViewProps> = ({
             </div>
 
             {backupMessage && (
-              <div className="mt-3 rounded-xl bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900">
+              <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-900">
                 {backupMessage}
               </div>
             )}
@@ -334,7 +334,7 @@ export const CellsDirectoryView: React.FC<CellsDirectoryViewProps> = ({
                 Сервер распознавания по фото (для APK, необязательно)
               </label>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                Если поле пустое, в APK автоматически работает встроенное локальное распознавание на телефоне. При желании укажите адрес вашего развёрнутого сервера (например, https://example.run.app).
+                Если поле пустое, в APK автоматически работает встроенное ИИ-распознавание (если ключ добавлен при сборке) или локальный OCR на телефоне. При желании укажите адрес вашего развёрнутого сервера (например, https://example.run.app).
               </p>
               <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                 <input
@@ -348,11 +348,17 @@ export const CellsDirectoryView: React.FC<CellsDirectoryViewProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setCustomApiBaseUrl(apiUrl);
+                    const trimmed = apiUrl.trim();
+                    if (trimmed && !/^https?:\/\/.+/i.test(trimmed)) {
+                      setBackupMessage('Укажите корректный адрес сервера с http:// или https://');
+                      return;
+                    }
+                    setCustomApiBaseUrl(trimmed);
+                    setApiUrl(trimmed.replace(/\/+$/, ''));
                     setBackupMessage(
-                      apiUrl.trim()
+                      trimmed
                         ? 'Адрес сервера распознавания сохранён.'
-                        : 'Включено локальное распознавание на устройстве.'
+                        : 'Включено встроенное распознавание на устройстве.'
                     );
                   }}
                   className="min-h-[42px] shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"

@@ -21,6 +21,7 @@ import { getTodayIsoDate } from '../services/localStorageDb';
 import { STAGE_LABELS } from '../services/exportService';
 import {
   analyzeBatteryTablePhoto,
+  analyzeBatteryTablePhotoWithLocalOcr,
   fileToResizedBase64,
 } from '../services/photoApi';
 
@@ -138,6 +139,7 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
   const [scanMeta, setScanMeta] = useState<{
     detectedColumns: string[];
     summary: string | null;
+    recognizedText: string | null;
   } | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -147,21 +149,32 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  const runTableRecognition = async (base64: string, mimeType: string) => {
+  const runTableRecognition = async (
+    base64: string,
+    mimeType: string,
+    forceLocalOcr = false
+  ) => {
     setIsAnalyzing(true);
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      const result = await analyzeBatteryTablePhoto(base64, mimeType);
+      const result = forceLocalOcr
+        ? await analyzeBatteryTablePhotoWithLocalOcr(base64, mimeType)
+        : await analyzeBatteryTablePhoto(base64, mimeType);
       setScanMeta({
         detectedColumns: result.detectedColumns,
         summary: result.summary,
+        recognizedText: result.recognizedText ?? null,
       });
+
+      const engineLabel = result.engine === 'ai' ? 'ИИ Gemini' : 'Локальный OCR';
 
       if (result.rows.length === 0) {
         setRows([]);
         setErrorMessage(
-          'В таблице на фото не найдено заполненных строк с замерами. Сделайте снимок ровнее и ближе или добавьте строки вручную.'
+          result.recognizedText
+            ? `${engineLabel} прочитал текст, но табличные строки не распознаны: «${result.recognizedText}». Добавьте строки вручную или сделайте снимок ровнее.`
+            : 'В таблице на фото не найдено заполненных строк с замерами. Сделайте снимок ровнее и ближе или добавьте строки вручную.'
         );
         return;
       }
@@ -178,7 +191,7 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
         result.rows.map((raw, idx) => mapRawRowToEditable(raw, effectiveStage, idx))
       );
       setSuccessMessage(
-        `Распознано строк: ${result.rows.length}${result.summary ? ` (${result.summary})` : ''}. Проверьте значения ниже, при необходимости отредактируйте и сохраните.`
+        `${engineLabel}: распознано строк ${result.rows.length}${result.summary ? ` (${result.summary})` : ''}. Проверьте значения ниже, при необходимости отредактируйте и сохраните.`
       );
     } catch (err) {
       setErrorMessage(
@@ -214,7 +227,7 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
     try {
       const res = await fetch('/assets/aistudio/IMG_20261201_041439126_HDR_c2850097.jpg');
       if (!res.ok) throw new Error('Образец фото таблицы не найден.');
-      const prepared = await fileToResizedBase64(await res.blob() as File, 1600);
+      const prepared = await fileToResizedBase64(await res.blob(), 1600);
       setPreviewUrl(prepared.previewUrl);
       setPhotoPayload({ base64: prepared.base64, mimeType: prepared.mimeType });
       await runTableRecognition(prepared.base64, prepared.mimeType);
@@ -498,9 +511,26 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
         </div>
 
         {errorMessage && (
-          <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
-            <span>{errorMessage}</span>
+          <div className="mt-4 space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+              <span>{errorMessage}</span>
+            </div>
+            {photoPayload && !isAnalyzing && (
+              <button
+                type="button"
+                onClick={() =>
+                  runTableRecognition(
+                    photoPayload.base64,
+                    photoPayload.mimeType,
+                    true
+                  )
+                }
+                className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+              >
+                Попробовать локальный OCR без ИИ
+              </button>
+            )}
           </div>
         )}
 

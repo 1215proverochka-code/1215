@@ -24,12 +24,16 @@ export interface PhotoAnalysisResult {
   cellNumber: string | null;
   mr: number | null;
   voltage: number | null;
+  v1?: number | null;
+  v2?: number | null;
   w: number | null;
   a: number | null;
   mah: number | null;
   mwh: number | null;
   testerMode?: string | null;
+  recognizedText?: string | null;
   notes?: string | null;
+  engine?: 'ai' | 'local_ocr';
 }
 
 export interface BatchTableRow {
@@ -48,6 +52,8 @@ export interface TablePhotoAnalysisResult {
   rows: BatchTableRow[];
   detectedColumns: string[];
   summary: string | null;
+  recognizedText?: string | null;
+  engine?: 'ai' | 'local_ocr';
 }
 
 export type AppTab = 'records' | 'add' | 'compare' | 'cells';
