@@ -441,6 +441,7 @@ export const RecordEntryView: React.FC<RecordEntryViewProps> = ({
     forceLocalOcr = false
   ) => {
     setIsAnalyzing(true);
+    setLastAnalysis(null);
     setErrorMessage(null);
     setSuccessMessage(null);
     try {

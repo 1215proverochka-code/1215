@@ -53,56 +53,51 @@ async function generateWithModelFallback(
   logTag: string
 ): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> {
   const candidates: Array<{ model: string; thinking: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinking: ThinkingLevel.LOW },
     { model: 'gemini-3.1-flash-lite', thinking: ThinkingLevel.MINIMAL },
+    { model: 'gemini-4-hydrogen', thinking: ThinkingLevel.LOW },
   ];
-  const disabledModels = new Set<string>();
   let lastError: unknown = null;
+  const attemptsLog: string[] = [];
 
-  for (let round = 0; round < 2; round++) {
-    if (round > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+  for (let i = 0; i < candidates.length; i++) {
+    const { model, thinking } = candidates[i];
+    if (i > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
-    let triedInRound = false;
-    for (let i = 0; i < candidates.length; i++) {
-      const { model, thinking } = candidates[i];
-      if (disabledModels.has(model)) continue;
-      triedInRound = true;
-      if (i > 0) {
-        await new Promise((resolve) => setTimeout(resolve, 450));
-      }
-      try {
-        return await ai.models.generateContent(buildRequest(model, thinking));
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const name = err instanceof Error ? err.name : '';
-        console.warn(`[${logTag}] round ${round + 1} ${model} failed:`, name, msg);
+    const t0 = Date.now();
+    try {
+      return await ai.models.generateContent(buildRequest(model, thinking));
+    } catch (err) {
+      lastError = err;
+      const elapsed = Date.now() - t0;
+      const msg = err instanceof Error ? err.message : String(err);
+      const name = err instanceof Error ? err.name : '';
+      const entry = `${model}(${elapsed}ms): ${name} ${msg.slice(0, 120)}`;
+      attemptsLog.push(entry);
+      console.warn(`[${logTag}]`, entry);
 
-        if (msg.includes('404') || msg.includes('NOT_FOUND')) {
-          disabledModels.add(model);
-          continue;
-        }
-        const isTransient =
-          msg.includes('503') ||
-          msg.includes('UNAVAILABLE') ||
-          msg.includes('502') ||
-          msg.includes('504') ||
-          msg.includes('500') ||
-          msg.includes('429') ||
-          msg.includes('408') ||
-          name === 'TimeoutError' ||
-          name === 'AbortError' ||
-          msg.includes('aborted');
-        if (!isTransient) {
-          throw err;
-        }
+      const isTransient =
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('502') ||
+        msg.includes('504') ||
+        msg.includes('500') ||
+        msg.includes('429') ||
+        msg.includes('408') ||
+        msg.includes('404') ||
+        msg.includes('NOT_FOUND') ||
+        name === 'TimeoutError' ||
+        name === 'AbortError' ||
+        msg.includes('aborted');
+      if (!isTransient) {
+        throw err;
       }
     }
-    if (!triedInRound) break;
   }
 
-  throw lastError ?? new Error('503 UNAVAILABLE');
+  const finalErr = lastError instanceof Error ? lastError : new Error(String(lastError ?? '503 UNAVAILABLE'));
+  (finalErr as Error & { attemptsLog?: string[] }).attemptsLog = attemptsLog;
+  throw finalErr;
 }
 
 async function startServer() {
@@ -158,12 +153,13 @@ async function startServer() {
         '1) A photo of an 18650 battery tester LCD/OLED screen (showing V, A, W, mAh, mR/mΩ, mWh, STA/MODE) with a numbered 18650 cell, OR',
         '2) Any handwritten or printed text on paper, a sticker, a battery wrap, a label, or a screenshot (in Russian or English) containing cell measurements or notes.',
         'IMPORTANT: The photo may be rotated 90, 180, or 270 degrees. Mentally orient all LCD text, handwriting, and labels upright before reading.',
+        'CRITICAL RULE FOR TESTER SCREENS: "STOP: 3.4V" (or similar STOP threshold) is the tester cutoff setting, NOT a battery measurement — NEVER put the STOP value into voltage, v1, or v2!',
         'Extract all clearly visible values into JSON:',
-        '- cellNumber: Look carefully at the cell or handwritten/printed text (e.g. "2", "14", "А2", or Russian words "прописью" like "один", "два", "пять" -> "1", "2", "5"). Ignore factory printed warnings ("AWARNING", "Disfiguring...").',
+        '- cellNumber: Look carefully at handwritten marker digits written directly on the 18650 battery wrap/body (even if rotated/upside down, e.g. "2" on blue sleeve) or handwritten/printed text (e.g. "2", "14", "А2", or Russian words "прописью" like "один", "два", "пять" -> "1", "2", "5"). Ignore factory printed warnings ("AWARNING", "Disfiguring...").',
         '- mr: Internal resistance in milliohms (next to "mR", "mΩ", "мОм", "сопр", "IR", e.g. "00039 mR" -> 39).',
-        '- voltage: Main live battery voltage in Volts when a single voltage is shown (e.g. "4.16V" -> 4.16). Ignore "STOP: 3.4V" cutoff threshold.',
-        '- v1: Start voltage in Volts if explicitly labeled V1 / нач or first of a V1 -> V2 pair in text.',
-        '- v2: End voltage in Volts if explicitly labeled V2 / кон or second of a V1 -> V2 pair in text.',
+        '- voltage: Main live battery voltage in Volts when a single live voltage is shown (e.g. "4.16V" -> 4.16). NEVER use STOP cutoff voltage.',
+        '- v1: Start voltage in Volts ONLY if explicitly labeled V1 / нач or first of a V1 -> V2 pair in text (otherwise null).',
+        '- v2: End voltage in Volts ONLY if explicitly labeled V2 / кон or second of a V1 -> V2 pair in text (otherwise null — NEVER put STOP:3.4V here).',
         '- w: Power in Watts (ending in "W" or "Вт", e.g. "1.79W" -> 1.79).',
         '- a: Current in Amperes (ending in "A" or "А", e.g. "0.43A" -> 0.43).',
         '- mah: Capacity in mAh ("mAh", "мАч", "емкость", e.g. "00800mAh" -> 800).',
@@ -188,7 +184,7 @@ async function startServer() {
           ],
         },
         config: {
-          abortSignal: AbortSignal.timeout(18000),
+          abortSignal: AbortSignal.timeout(12000),
           thinkingConfig: {
             thinkingLevel,
           },
@@ -311,13 +307,14 @@ async function startServer() {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const name = err instanceof Error ? err.name : '';
+      const attemptsLog = (err as { attemptsLog?: string[] } | null)?.attemptsLog;
       if (name === 'TimeoutError' || name === 'AbortError' || message.includes('aborted')) {
         res.status(504).json({
           error: 'Превышено время ожидания распознавания. Попробуйте повторить скан.',
         });
         return;
       }
-      console.error('Photo analysis error:', message);
+      console.error('Photo analysis error:', message, attemptsLog);
       if (message.includes('PERMISSION_DENIED') || message.includes('API_KEY_INVALID') || message.includes('403')) {
         res.status(403).json({
           error: 'Ошибка доступа к Gemini API. Проверьте ключ в панели Settings > Secrets.',
@@ -414,7 +411,7 @@ async function startServer() {
           ],
         },
         config: {
-          abortSignal: AbortSignal.timeout(20000),
+          abortSignal: AbortSignal.timeout(11000),
           thinkingConfig: {
             thinkingLevel,
           },

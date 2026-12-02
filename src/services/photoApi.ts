@@ -27,14 +27,15 @@ const NATIVE_SINGLE_PHOTO_PROMPT = [
   '1) An 18650 battery tester LCD/OLED screen (showing V, A, W, mAh, mR/mΩ, mWh, STA/MODE) with a numbered cell, OR',
   '2) Any handwritten or printed text, paper note, sticker, sleeve marking, label, or screenshot (in Russian or English) containing battery data.',
   'IMPORTANT: The photo may be rotated 90, 180, or 270 degrees. Mentally orient text upright before reading.',
+  'CRITICAL: "STOP: 3.4V" is the tester cutoff threshold — NEVER put STOP value into voltage, v1, or v2!',
   'Extract all visible values into strictly valid JSON with keys:',
   '{"cellNumber": string|null, "mr": number|null, "voltage": number|null, "v1": number|null, "v2": number|null, "w": number|null, "a": number|null, "mah": number|null, "mwh": number|null, "testerMode": string|null, "recognizedText": string|null, "notes": string|null}',
   'Rules:',
-  '- cellNumber: Battery number/label (digits like "2", "14", label like "А2", or Russian number words like "два" -> "2"). Ignore factory warnings ("AWARNING").',
+  '- cellNumber: Handwritten marker number written directly on the 18650 cell wrap (even rotated, e.g. "2"), or text/label ("14", "А2", "два" -> "2"). Ignore factory warnings ("AWARNING").',
   '- mr: Internal resistance in mOhm (mR / mΩ / мОм / сопр).',
-  '- voltage: Single/main voltage in Volts (V / В) if only one voltage is shown (ignore STOP cutoff threshold).',
-  '- v1: Start voltage if explicitly labeled V1 / нач or first of a pair V1->V2.',
-  '- v2: End voltage if explicitly labeled V2 / кон or second of a pair V1->V2.',
+  '- voltage: Main live voltage in Volts (V / В) when a single voltage is shown (NEVER STOP threshold).',
+  '- v1: Start voltage ONLY if explicitly labeled V1 / нач or first of a pair V1->V2 (otherwise null).',
+  '- v2: End voltage ONLY if explicitly labeled V2 / кон or second of a pair V1->V2 (otherwise null — NEVER STOP:3.4V).',
   '- w: Power in Watts (W / Вт).',
   '- a: Current in Amperes (A / А).',
   '- mah: Capacity in mAh (мАч / емкость).',
@@ -249,7 +250,7 @@ async function runNativeGemini(
       imageBase64,
       mimeType,
       prompt,
-      models: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      models: ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
     });
     return parseJsonFromAiText(result.text || '{}');
   } catch (err) {
@@ -313,7 +314,12 @@ export async function analyzeBatteryPhoto(
     if (res.status === 404) {
       return analyzeBatteryPhotoLocally(imageBase64, mimeType);
     }
-    throw new Error('Сервер распознавания вернул некорректный ответ.');
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(
+        `Сервер распознавания временно не ответил (${res.status}). Нажмите «Повторить ИИ-скан» или выберите локальный OCR.`
+      );
+    }
+    throw new Error(`Сервер распознавания вернул неожиданный ответ (${res.status}).`);
   }
 
   const nativeParsed = await runNativeGemini(
@@ -375,7 +381,12 @@ export async function analyzeBatteryTablePhoto(
     if (res.status === 404) {
       return analyzeBatteryTablePhotoLocally(imageBase64, mimeType);
     }
-    throw new Error('Сервер распознавания вернул некорректный ответ.');
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(
+        `Сервер распознавания временно не ответил (${res.status}). Нажмите «Повторить ИИ-скан» или выберите локальный OCR.`
+      );
+    }
+    throw new Error(`Сервер распознавания вернул неожиданный ответ (${res.status}).`);
   }
 
   const nativeParsed = await runNativeGemini(

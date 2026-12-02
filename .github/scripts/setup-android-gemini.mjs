@@ -28,7 +28,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,7 +46,7 @@ import org.json.JSONObject;
 public class GeminiVisionPlugin extends Plugin {
 
     private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
-    private static final int MAX_ROUNDS = 3;
+    private static final int MAX_ROUNDS = 2;
 
     private static String safeString(PluginCall call, String key, String fallback) {
         String val = call.getString(key);
@@ -87,19 +89,20 @@ public class GeminiVisionPlugin extends Plugin {
             }
         }
         if (models.isEmpty()) {
-            models.add("gemini-4-hydrogen");
             models.add("gemini-3.1-flash-lite");
+            models.add("gemini-4-hydrogen");
         }
 
         EXECUTOR.execute(() -> {
             String lastError = "Ошибка ИИ-распознавания фото.";
             int lastStatus = 0;
+            int dnsFailureCount = 0;
             Set<String> disabledModels = new HashSet<>();
 
             for (int round = 0; round < MAX_ROUNDS; round++) {
                 if (round > 0) {
                     try {
-                        Thread.sleep(round == 1 ? 1200L : 2400L);
+                        Thread.sleep(750L);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         break;
@@ -121,7 +124,7 @@ public class GeminiVisionPlugin extends Plugin {
                         HttpURLConnection conn = null;
                         try {
                             if (i > 0 && cfgAttempt == 0) {
-                                Thread.sleep(450L);
+                                Thread.sleep(350L);
                             }
                             URL url = new URL(
                                 "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -130,8 +133,8 @@ public class GeminiVisionPlugin extends Plugin {
                             );
                             conn = (HttpURLConnection) url.openConnection();
                             conn.setRequestMethod("POST");
-                            conn.setConnectTimeout(15000);
-                            conn.setReadTimeout(45000);
+                            conn.setConnectTimeout(10000);
+                            conn.setReadTimeout(18000);
                             conn.setDoOutput(true);
                             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
                             conn.setRequestProperty("Accept", "application/json");
@@ -250,6 +253,17 @@ public class GeminiVisionPlugin extends Plugin {
                             Thread.currentThread().interrupt();
                             call.reject("Распознавание прервано.");
                             return;
+                        } catch (UnknownHostException uhe) {
+                            dnsFailureCount++;
+                            lastError = "Нет связи с Gemini API: телефон не может подключиться к generativelanguage.googleapis.com (проверьте интернет, DNS или VPN). Вы можете использовать локальный OCR ниже.";
+                            if (dnsFailureCount >= 2) {
+                                call.reject(lastError);
+                                return;
+                            }
+                            break;
+                        } catch (SocketTimeoutException ste) {
+                            lastError = "Превышено время ожидания ответа от Gemini API. Нажмите «Повторить ИИ-скан» или выберите локальный OCR.";
+                            break;
                         } catch (Exception ex) {
                             String exMsg = ex.getMessage() == null ? "сбой сети" : ex.getMessage();
                             lastError = "Ошибка соединения с Gemini API: " + exMsg;
