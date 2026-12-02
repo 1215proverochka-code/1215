@@ -284,7 +284,7 @@ export async function analyzeBatteryPhoto(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64, mimeType }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(55000),
       });
     } catch {
       if (customUrl) {
@@ -346,7 +346,7 @@ export async function analyzeBatteryTablePhoto(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64, mimeType }),
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(75000),
       });
     } catch {
       if (customUrl) {

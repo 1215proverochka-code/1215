@@ -47,6 +47,64 @@ function getAiClient(): GoogleGenAI | null {
   });
 }
 
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  buildRequest: (modelName: string, thinkingLevel: ThinkingLevel) => Parameters<typeof ai.models.generateContent>[0],
+  logTag: string
+): Promise<Awaited<ReturnType<typeof ai.models.generateContent>>> {
+  const candidates: Array<{ model: string; thinking: ThinkingLevel }> = [
+    { model: 'gemini-4-hydrogen', thinking: ThinkingLevel.LOW },
+    { model: 'gemini-3.1-flash-lite', thinking: ThinkingLevel.MINIMAL },
+  ];
+  const disabledModels = new Set<string>();
+  let lastError: unknown = null;
+
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    }
+    let triedInRound = false;
+    for (let i = 0; i < candidates.length; i++) {
+      const { model, thinking } = candidates[i];
+      if (disabledModels.has(model)) continue;
+      triedInRound = true;
+      if (i > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+      try {
+        return await ai.models.generateContent(buildRequest(model, thinking));
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const name = err instanceof Error ? err.name : '';
+        console.warn(`[${logTag}] round ${round + 1} ${model} failed:`, name, msg);
+
+        if (msg.includes('404') || msg.includes('NOT_FOUND')) {
+          disabledModels.add(model);
+          continue;
+        }
+        const isTransient =
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.includes('502') ||
+          msg.includes('504') ||
+          msg.includes('500') ||
+          msg.includes('429') ||
+          msg.includes('408') ||
+          name === 'TimeoutError' ||
+          name === 'AbortError' ||
+          msg.includes('aborted');
+        if (!isTransient) {
+          throw err;
+        }
+      }
+    }
+    if (!triedInRound) break;
+  }
+
+  throw lastError ?? new Error('503 UNAVAILABLE');
+}
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
@@ -116,7 +174,7 @@ async function startServer() {
         'Replace decimal commas with dots. Return null if a numeric field is absent or unreadable.',
       ].join('\n');
 
-      const generateRequestConfig = (modelName: string) => ({
+      const generateRequestConfig = (modelName: string, thinkingLevel: ThinkingLevel) => ({
         model: modelName,
         contents: {
           parts: [
@@ -130,9 +188,9 @@ async function startServer() {
           ],
         },
         config: {
-          abortSignal: AbortSignal.timeout(22000),
+          abortSignal: AbortSignal.timeout(18000),
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel,
           },
           responseMimeType: 'application/json',
           responseSchema: {
@@ -203,38 +261,11 @@ async function startServer() {
         },
       });
 
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let lastError: unknown = null;
-      const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      for (let i = 0; i < models.length; i++) {
-        if (i > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 400));
-        }
-        try {
-          response = await ai.models.generateContent(generateRequestConfig(models[i]));
-          break;
-        } catch (err) {
-          lastError = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          const name = err instanceof Error ? err.name : '';
-          const isTransient =
-            msg.includes('503') ||
-            msg.includes('UNAVAILABLE') ||
-            msg.includes('429') ||
-            msg.includes('404') ||
-            msg.includes('NOT_FOUND') ||
-            name === 'TimeoutError' ||
-            name === 'AbortError' ||
-            msg.includes('aborted');
-          if (!isTransient) {
-            throw err;
-          }
-        }
-      }
-
-      if (!response) {
-        throw lastError ?? new Error('503 UNAVAILABLE');
-      }
+      const response = await generateWithModelFallback(
+        ai,
+        generateRequestConfig,
+        'analyze-photo'
+      );
 
       const rawText = (response.text ?? '{}').trim();
       let parsed: Record<string, unknown>;
@@ -369,7 +400,7 @@ async function startServer() {
         'Stop immediately after the last filled row (max 40 rows, never repeat or pad blank rows).',
       ].join('\n');
 
-      const generateTableRequest = (modelName: string) => ({
+      const generateTableRequest = (modelName: string, thinkingLevel: ThinkingLevel) => ({
         model: modelName,
         contents: {
           parts: [
@@ -383,47 +414,19 @@ async function startServer() {
           ],
         },
         config: {
-          abortSignal: AbortSignal.timeout(22000),
+          abortSignal: AbortSignal.timeout(20000),
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel,
           },
           responseMimeType: 'application/json',
         },
       });
 
-      let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
-      let lastError: unknown = null;
-      const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      for (let i = 0; i < models.length; i++) {
-        if (i > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-        try {
-          response = await ai.models.generateContent(generateTableRequest(models[i]));
-          break;
-        } catch (err) {
-          lastError = err;
-          const msg = err instanceof Error ? err.message : String(err);
-          const name = err instanceof Error ? err.name : '';
-          console.warn(`[analyze-table-photo] ${models[i]} attempt failed:`, name, msg);
-          const isTransient =
-            msg.includes('503') ||
-            msg.includes('UNAVAILABLE') ||
-            msg.includes('429') ||
-            msg.includes('404') ||
-            msg.includes('NOT_FOUND') ||
-            name === 'TimeoutError' ||
-            name === 'AbortError' ||
-            msg.includes('aborted');
-          if (!isTransient) {
-            throw err;
-          }
-        }
-      }
-
-      if (!response) {
-        throw lastError ?? new Error('503 UNAVAILABLE');
-      }
+      const response = await generateWithModelFallback(
+        ai,
+        generateTableRequest,
+        'analyze-table-photo'
+      );
 
       const rawText = (response.text ?? '{}').trim();
       let parsed: Record<string, unknown>;

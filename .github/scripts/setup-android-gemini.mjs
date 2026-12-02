@@ -31,7 +31,10 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -40,7 +43,8 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "GeminiVision")
 public class GeminiVisionPlugin extends Plugin {
 
-    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
+    private static final int MAX_ROUNDS = 3;
 
     private static String safeString(PluginCall call, String key, String fallback) {
         String val = call.getString(key);
@@ -64,7 +68,7 @@ public class GeminiVisionPlugin extends Plugin {
             rawBase64 = rawBase64.substring(commaIdx + 8).trim();
         }
         final String imageBase64 = rawBase64;
-        String rawMime = safeString(call, "mimeType", "image/jpeg").toLowerCase();
+        String rawMime = safeString(call, "mimeType", "image/jpeg").toLowerCase(Locale.ROOT);
         final String mimeType = "image/jpg".equals(rawMime) ? "image/jpeg" : rawMime;
         final String prompt = safeString(call, "prompt", "");
         if (imageBase64.isEmpty() || prompt.isEmpty()) {
@@ -77,7 +81,7 @@ public class GeminiVisionPlugin extends Plugin {
         if (reqModels != null) {
             for (int i = 0; i < reqModels.length(); i++) {
                 String m = reqModels.optString(i, "").trim();
-                if (!m.isEmpty()) {
+                if (!m.isEmpty() && !models.contains(m)) {
                     models.add(m);
                 }
             }
@@ -89,109 +93,202 @@ public class GeminiVisionPlugin extends Plugin {
 
         EXECUTOR.execute(() -> {
             String lastError = "Ошибка ИИ-распознавания фото.";
-            for (int i = 0; i < models.size(); i++) {
-                String model = models.get(i);
-                boolean includeThinking = true;
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    HttpURLConnection conn = null;
+            int lastStatus = 0;
+            Set<String> disabledModels = new HashSet<>();
+
+            for (int round = 0; round < MAX_ROUNDS; round++) {
+                if (round > 0) {
                     try {
-                        if (i > 0 && attempt == 0) {
-                            Thread.sleep(350);
-                        }
-                        URL url = new URL(
-                            "https://generativelanguage.googleapis.com/v1beta/models/"
-                                + model
-                                + ":generateContent"
-                        );
-                        conn = (HttpURLConnection) url.openConnection();
-                        conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(15000);
-                        conn.setReadTimeout(35000);
-                        conn.setDoOutput(true);
-                        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                        conn.setRequestProperty("x-goog-api-key", apiKey);
+                        Thread.sleep(round == 1 ? 1200L : 2400L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
 
-                        JSONObject inlineData = new JSONObject();
-                        inlineData.put("mime_type", mimeType);
-                        inlineData.put("data", imageBase64);
+                boolean triedAnyModelInRound = false;
+                for (int i = 0; i < models.size(); i++) {
+                    String model = models.get(i);
+                    if (disabledModels.contains(model)) {
+                        continue;
+                    }
+                    triedAnyModelInRound = true;
 
-                        JSONObject imagePart = new JSONObject();
-                        imagePart.put("inline_data", inlineData);
+                    boolean useThinking = model.startsWith("gemini-4");
+                    boolean useJsonMime = true;
 
-                        JSONObject textPart = new JSONObject();
-                        textPart.put("text", prompt);
+                    for (int cfgAttempt = 0; cfgAttempt < 2; cfgAttempt++) {
+                        HttpURLConnection conn = null;
+                        try {
+                            if (i > 0 && cfgAttempt == 0) {
+                                Thread.sleep(450L);
+                            }
+                            URL url = new URL(
+                                "https://generativelanguage.googleapis.com/v1beta/models/"
+                                    + model
+                                    + ":generateContent"
+                            );
+                            conn = (HttpURLConnection) url.openConnection();
+                            conn.setRequestMethod("POST");
+                            conn.setConnectTimeout(15000);
+                            conn.setReadTimeout(45000);
+                            conn.setDoOutput(true);
+                            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                            conn.setRequestProperty("Accept", "application/json");
+                            conn.setRequestProperty("User-Agent", "aistudio-build");
+                            conn.setRequestProperty("x-goog-api-key", apiKey);
 
-                        JSONArray parts = new JSONArray();
-                        parts.put(imagePart);
-                        parts.put(textPart);
+                            JSONObject inlineData = new JSONObject();
+                            inlineData.put("mimeType", mimeType);
+                            inlineData.put("data", imageBase64);
 
-                        JSONObject content = new JSONObject();
-                        content.put("parts", parts);
+                            JSONObject imagePart = new JSONObject();
+                            imagePart.put("inlineData", inlineData);
 
-                        JSONArray contents = new JSONArray();
-                        contents.put(content);
+                            JSONObject textPart = new JSONObject();
+                            textPart.put("text", prompt);
 
-                        JSONObject generationConfig = new JSONObject();
-                        generationConfig.put("responseMimeType", "application/json");
-                        if (includeThinking) {
-                            JSONObject thinkingConfig = new JSONObject();
-                            thinkingConfig.put("thinkingLevel", "LOW");
-                            generationConfig.put("thinkingConfig", thinkingConfig);
-                        }
+                            JSONArray parts = new JSONArray();
+                            parts.put(imagePart);
+                            parts.put(textPart);
 
-                        JSONObject payload = new JSONObject();
-                        payload.put("contents", contents);
-                        payload.put("generationConfig", generationConfig);
+                            JSONObject content = new JSONObject();
+                            content.put("parts", parts);
 
-                        byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-                        try (OutputStream os = conn.getOutputStream()) {
-                            os.write(bodyBytes);
-                        }
+                            JSONArray contents = new JSONArray();
+                            contents.put(content);
 
-                        int status = conn.getResponseCode();
-                        InputStream stream = status >= 200 && status < 300
-                            ? conn.getInputStream()
-                            : conn.getErrorStream();
-                        String responseBody = readStream(stream);
+                            JSONObject payload = new JSONObject();
+                            payload.put("contents", contents);
 
-                        if (status >= 200 && status < 300) {
-                            String text = extractTextFromResponse(responseBody);
-                            if (text != null && !text.isEmpty()) {
-                                JSObject ret = new JSObject();
-                                ret.put("text", text);
-                                call.resolve(ret);
+                            if (useJsonMime || useThinking) {
+                                JSONObject generationConfig = new JSONObject();
+                                if (useJsonMime) {
+                                    generationConfig.put("responseMimeType", "application/json");
+                                }
+                                if (useThinking) {
+                                    JSONObject thinkingConfig = new JSONObject();
+                                    thinkingConfig.put("thinkingLevel", "LOW");
+                                    generationConfig.put("thinkingConfig", thinkingConfig);
+                                }
+                                payload.put("generationConfig", generationConfig);
+                            }
+
+                            byte[] bodyBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                            try (OutputStream os = conn.getOutputStream()) {
+                                os.write(bodyBytes);
+                            }
+
+                            int status = conn.getResponseCode();
+                            lastStatus = status;
+                            InputStream stream = status >= 200 && status < 300
+                                ? conn.getInputStream()
+                                : conn.getErrorStream();
+                            String responseBody = readStream(stream);
+
+                            if (status >= 200 && status < 300) {
+                                String text = extractTextFromResponse(responseBody);
+                                if (text != null && !text.isEmpty()) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("text", text);
+                                    call.resolve(ret);
+                                    return;
+                                }
+                                lastError = "ИИ вернул пустой ответ. Попробуйте более чёткое фото.";
+                                break;
+                            }
+
+                            String upperBody = responseBody.toUpperCase(Locale.ROOT);
+                            String apiMsg = extractApiErrorMessage(responseBody);
+
+                            if (status == 403
+                                || upperBody.contains("API_KEY_INVALID")
+                                || upperBody.contains("API KEY NOT VALID")
+                                || upperBody.contains("PERMISSION_DENIED")) {
+                                call.reject("Ошибка доступа к Gemini API (" + status + "): проверьте GEMINI_API_KEY в GitHub Secrets.");
                                 return;
                             }
-                            lastError = "ИИ вернул пустой ответ. Попробуйте более чёткое фото.";
+
+                            if (status == 400 && cfgAttempt == 0) {
+                                String lowerBody = responseBody.toLowerCase(Locale.ROOT);
+                                if (lowerBody.contains("thinking") && useThinking) {
+                                    useThinking = false;
+                                    continue;
+                                }
+                                if (lowerBody.contains("responsemimetype") || lowerBody.contains("generationconfig")) {
+                                    useThinking = false;
+                                    useJsonMime = false;
+                                    continue;
+                                }
+                            }
+
+                            if (status == 404 || upperBody.contains("NOT_FOUND")) {
+                                disabledModels.add(model);
+                                lastError = "Модель Gemini недоступна (404)" + (apiMsg.isEmpty() ? "." : ": " + apiMsg);
+                                break;
+                            }
+
+                            if (status == 400) {
+                                disabledModels.add(model);
+                                lastError = "Некорректный запрос к Gemini API (400)" + (apiMsg.isEmpty() ? "." : ": " + apiMsg);
+                                break;
+                            }
+
+                            if (status == 429 || upperBody.contains("RESOURCE_EXHAUSTED")) {
+                                lastError = "Превышен лимит запросов к Gemini API (429). Повторите чуть позже или используйте локальный OCR.";
+                                break;
+                            }
+
+                            if (status == 503 || status == 502 || status == 504 || status == 500 || status == 408) {
+                                lastError = "Серверы Gemini временно перегружены (" + status + "). Нажмите «Повторить ИИ-скан» через пару секунд или выберите локальный OCR.";
+                                break;
+                            }
+
+                            lastError = "Ошибка Gemini API (" + status + ")" + (apiMsg.isEmpty() ? "." : ": " + apiMsg);
                             break;
-                        } else if (status == 403 || (status == 400 && responseBody.contains("API_KEY_INVALID"))) {
-                            call.reject("Ошибка доступа к Gemini API (проверьте GEMINI_API_KEY в GitHub Secrets).");
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            call.reject("Распознавание прервано.");
                             return;
-                        } else if (status == 400 && includeThinking && responseBody.toLowerCase().contains("thinking")) {
-                            includeThinking = false;
-                            continue;
-                        } else if (status == 429) {
-                            lastError = "Превышен лимит запросов к Gemini API. Повторите чуть позже.";
+                        } catch (Exception ex) {
+                            String exMsg = ex.getMessage() == null ? "сбой сети" : ex.getMessage();
+                            lastError = "Ошибка соединения с Gemini API: " + exMsg;
                             break;
-                        } else if (status == 503 || status == 404 || status == 400) {
-                            lastError = "Сервис Gemini временно недоступен (" + status + ").";
-                            break;
-                        } else {
-                            lastError = "Ошибка Gemini API (" + status + ").";
-                            break;
-                        }
-                    } catch (Exception ex) {
-                        lastError = "Ошибка соединения с Gemini API: " + ex.getMessage();
-                        break;
-                    } finally {
-                        if (conn != null) {
-                            conn.disconnect();
+                        } finally {
+                            if (conn != null) {
+                                conn.disconnect();
+                            }
                         }
                     }
                 }
+
+                if (!triedAnyModelInRound) {
+                    break;
+                }
+            }
+
+            if (lastStatus == 404 && disabledModels.size() >= models.size()) {
+                call.reject("Указанные модели Gemini недоступны для вашего API-ключа (404).");
+                return;
             }
             call.reject(lastError);
         });
+    }
+
+    private static String extractApiErrorMessage(String rawJson) {
+        if (rawJson == null || rawJson.isEmpty()) return "";
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            JSONObject err = root.optJSONObject("error");
+            if (err == null) return "";
+            String msg = err.optString("message", "").trim();
+            if (msg.length() > 140) {
+                msg = msg.substring(0, 140) + "...";
+            }
+            return msg;
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private static String extractTextFromResponse(String rawJson) {
@@ -209,6 +306,7 @@ public class GeminiVisionPlugin extends Plugin {
             if (parts == null) {
                 return null;
             }
+            StringBuilder nonThought = new StringBuilder();
             String fallback = null;
             for (int i = 0; i < parts.length(); i++) {
                 JSONObject part = parts.optJSONObject(i);
@@ -216,9 +314,14 @@ public class GeminiVisionPlugin extends Plugin {
                 String text = part.optString("text", "").trim();
                 if (text.isEmpty()) continue;
                 if (!part.optBoolean("thought", false)) {
-                    return text;
+                    if (nonThought.length() > 0) nonThought.append("\\n");
+                    nonThought.append(text);
+                } else if (fallback == null) {
+                    fallback = text;
                 }
-                fallback = text;
+            }
+            if (nonThought.length() > 0) {
+                return nonThought.toString();
             }
             return fallback;
         } catch (Exception ignored) {
@@ -263,6 +366,7 @@ if (fs.existsSync(manifestPath)) {
   let manifest = fs.readFileSync(manifestPath, 'utf8');
   for (const permName of [
     'android.permission.INTERNET',
+    'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.CAMERA',
   ]) {
     if (!manifest.includes(permName)) {

@@ -517,19 +517,34 @@ export const BatchTableImportSection: React.FC<BatchTableImportSectionProps> = (
               <span>{errorMessage}</span>
             </div>
             {photoPayload && !isAnalyzing && (
-              <button
-                type="button"
-                onClick={() =>
-                  runTableRecognition(
-                    photoPayload.base64,
-                    photoPayload.mimeType,
-                    true
-                  )
-                }
-                className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
-              >
-                Попробовать локальный OCR без ИИ
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    runTableRecognition(
+                      photoPayload.base64,
+                      photoPayload.mimeType,
+                      false
+                    )
+                  }
+                  className="inline-flex min-h-[34px] items-center rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                >
+                  Повторить ИИ-скан
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    runTableRecognition(
+                      photoPayload.base64,
+                      photoPayload.mimeType,
+                      true
+                    )
+                  }
+                  className="inline-flex min-h-[34px] items-center rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-100"
+                >
+                  Попробовать локальный OCR без ИИ
+                </button>
+              </div>
             )}
           </div>
         )}
